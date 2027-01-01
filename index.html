@@ -492,6 +492,27 @@ body.theme-light #bg-pattern{
 }
 body.theme-light .nebula{opacity:.3}
 body.theme-light #star-canvas{opacity:.45}
+/* Datei-Vorschau Overlay */
+#file-preview-overlay{
+  display:none;position:fixed;inset:0;z-index:2500;
+  background:rgba(2,2,4,.92);backdrop-filter:blur(8px);
+  flex-direction:column;align-items:center;justify-content:center;padding:20px;
+}
+#file-preview-overlay.active{display:flex}
+#file-preview-overlay .preview-header{
+  width:100%;max-width:1000px;display:flex;justify-content:space-between;
+  align-items:center;margin-bottom:14px;gap:10px;
+}
+#file-preview-overlay .preview-title{font-weight:700;font-size:15px;color:var(--accent-soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#file-preview-overlay .preview-actions{display:flex;gap:8px;flex-shrink:0}
+#file-preview-overlay .preview-body{
+  width:100%;max-width:1000px;height:80vh;
+  background:var(--bg);border:1px solid var(--line);border-radius:12px;
+  display:flex;align-items:center;justify-content:center;overflow:auto;
+}
+#file-preview-overlay .preview-body img{max-width:100%;max-height:100%;object-fit:contain;display:block}
+#file-preview-overlay .preview-body iframe{width:100%;height:100%;border:none;border-radius:12px}
+#file-preview-overlay .preview-body .no-preview{color:var(--muted);text-align:center;padding:30px}
 </style>
 </head>
 <body>
@@ -752,7 +773,17 @@ body.theme-light #star-canvas{opacity:.45}
     </div>
   </div>
 </div>
-
+<div id="file-preview-overlay">
+  <div class="preview-header">
+    <div class="preview-title" id="preview-title"></div>
+    <div class="preview-actions">
+      <button class="btn-small" id="preview-share" style="display:none;">Teilen / Öffnen mit…</button>
+      <button class="btn-small" id="preview-download">Herunterladen</button>
+      <button class="btn-danger" id="preview-close">✕</button>
+    </div>
+  </div>
+  <div class="preview-body" id="preview-body"></div>
+</div>
 <div id="toast"></div>
 <div class="made-by">Made with DeepSeek AI</div>
 <script>
@@ -1176,13 +1207,91 @@ function renderFiles(){
     row.appendChild(ic);row.appendChild(meta);row.appendChild(acts);el.appendChild(row);
   });
 }
-function openFile(file){
-  if(file.dataUrl){
-    var a=document.createElement('a');a.href=file.dataUrl;a.download=file.name;a.target='_blank';a.click();
-  }else{
-    toast('Datei ist noch nicht eingebettet – bitte neu hinzufügen');
-  }
+function dataUrlToBlob(dataUrl){
+  var parts=dataUrl.split(',');
+  var mime=parts[0].match(/:(.*?);/)[1];
+  var bin=atob(parts[1]);
+  var arr=new Uint8Array(bin.length);
+  for(var i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);
+  return new Blob([arr],{type:mime});
 }
+
+var currentPreviewBlob=null,currentPreviewName='';
+
+function openFile(file){
+  if(!file.dataUrl){toast('Datei ist nicht eingebettet – bitte neu hinzufügen');return}
+  var ext=(file.name.split('.').pop()||'').toLowerCase();
+  var overlay=$('file-preview-overlay');
+  var body=$('preview-body');
+  $('preview-title').textContent=file.name;
+  body.innerHTML='';
+  currentPreviewBlob=dataUrlToBlob(file.dataUrl);
+  currentPreviewName=file.name;
+
+  // Bilder direkt anzeigen
+  if(['png','jpg','jpeg','gif','webp','bmp','svg'].indexOf(ext)!==-1){
+    var img=document.createElement('img');
+    img.src=file.dataUrl;img.alt=file.name;
+    body.appendChild(img);
+  }
+  // PDFs im iframe
+  else if(ext==='pdf'){
+    var iframe=document.createElement('iframe');
+    iframe.src=file.dataUrl;
+    body.appendChild(iframe);
+  }
+  // Text direkt anzeigen
+  else if(['txt','md','csv','json','log'].indexOf(ext)!==-1){
+    var pre=document.createElement('div');
+    pre.className='no-preview';
+    pre.style.whiteSpace='pre-wrap';pre.style.textAlign='left';pre.style.padding='24px';
+    pre.style.width='100%';pre.style.height='100%';pre.style.overflow='auto';
+    pre.textContent=atob(file.dataUrl.split(',')[1]);
+    body.appendChild(pre);
+  }
+  // Alles andere: Hinweis + Download/Teilen
+  else{
+    var d=document.createElement('div');d.className='no-preview';
+    d.innerHTML='<div style="font-size:40px;margin-bottom:10px;">📄</div><div>Für diesen Dateityp gibt es keine In-App-Vorschau.<br>Nutze <b>Herunterladen</b> oder <b>Teilen / Öffnen mit…</b>, um sie in einer anderen App zu öffnen.</div>';
+    body.appendChild(d);
+  }
+
+  // Share-Button (nur wenn Browser es unterstützt, z. B. iPad Safari)
+  var shareBtn=$('preview-share');
+  if(navigator.canShare&&navigator.canShare({files:[new File([currentPreviewBlob],currentPreviewName)]})){
+    shareBtn.style.display='block';
+  }else{
+    shareBtn.style.display='none';
+  }
+
+  overlay.classList.add('active');
+}
+
+$('preview-close').addEventListener('click',function(){
+  $('file-preview-overlay').classList.remove('active');
+  $('preview-body').innerHTML='';
+  currentPreviewBlob=null;
+});
+$('file-preview-overlay').addEventListener('click',function(e){
+  if(e.target.id==='file-preview-overlay'){
+    $('file-preview-overlay').classList.remove('active');
+    $('preview-body').innerHTML='';
+  }
+});
+$('preview-download').addEventListener('click',function(){
+  if(!currentPreviewBlob)return;
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(currentPreviewBlob);
+  a.download=currentPreviewName;
+  a.click();
+  setTimeout(function(){URL.revokeObjectURL(a.href)},1000);
+});
+$('preview-share').addEventListener('click',function(){
+  if(!currentPreviewBlob)return;
+  var fileObj=new File([currentPreviewBlob],currentPreviewName,{type:currentPreviewBlob.type});
+  navigator.share({files:[fileObj],title:currentPreviewName}).catch(function(){});
+});
+
 $('btn-new-folder').addEventListener('click',function(){$('folder-name-input').value='';$('folder-modal').classList.add('active')});
 $('save-folder').addEventListener('click',function(){
   var name=$('folder-name-input').value.trim();
